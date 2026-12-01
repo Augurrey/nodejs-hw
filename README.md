@@ -4,6 +4,7 @@ A REST API for creating, reading, updating, and deleting notes. Built with
 Node.js, Express 5, MongoDB, and Mongoose. It uses ES modules, enables CORS,
 and logs HTTP requests with Pino. Request validation uses Celebrate and Joi;
 the notes list supports pagination, tag filtering, text search, and sorting.
+Users sign in with a cookie-based session and can access their own notes.
 
 ## Getting started
 
@@ -17,7 +18,7 @@ the notes list supports pagination, tag filtering, text search, and sorting.
 ### Installation
 
 ```sh
-git clone https://github.com/Augurrey/nodejs-hw.git
+git clone --branch 04-auth https://github.com/Augurrey/nodejs-hw.git
 cd nodejs-hw
 npm ci
 ```
@@ -59,9 +60,10 @@ connection ends the process with exit code `1`.
 - Local base URL: `http://localhost:3000`.
 - Routes have no `/api` prefix.
 - Send request bodies as JSON with `Content-Type: application/json`.
-- Responses use JSON. The list endpoint returns pagination metadata and a
-  `notes` array; other successful endpoints return a note object directly.
-- Authentication is not implemented; all routes are publicly accessible.
+- Successful note responses contain a note object or a paginated `notes` array.
+- All `/notes` routes require the `sessionId` and `accessToken` cookies. The
+  API scopes note operations to the signed-in user. A note ID outside that
+  user's collection returns `404` on get, update, and delete.
 - `noteId` is the note's MongoDB `_id`, typically a 24-character hexadecimal
   string. Replace the example ID below with one returned by the API.
 
@@ -73,6 +75,7 @@ connection ends the process with exit code `1`.
 | `title` | string | Required on creation. Leading and trailing whitespace is trimmed; an empty or whitespace-only title fails validation. |
 | `content` | string | Optional; defaults to `''` when omitted on creation. Mongoose trims leading and trailing whitespace. An empty string is allowed. |
 | `tag` | string | Defaults to `Todo` on creation. Must match one of the allowed values. |
+| `userId` | string | Owner's MongoDB ObjectId. The server assigns it from the active session. |
 | `createdAt` | string | Automatically generated creation timestamp in ISO 8601 format. |
 | `updatedAt` | string | Automatically maintained update timestamp in ISO 8601 format. |
 | `__v` | number | Mongoose version key, included in returned documents. |
@@ -84,8 +87,9 @@ Work, Personal, Meeting, Shopping, Ideas, Travel, Finance, Health, Important, To
 ```
 
 The shared list is defined in `src/constants/tags.js` and used by both Joi
-request validation and the Mongoose schema. The model also defines an index
-on `tag`.
+request validation and the Mongoose schema. The model also defines a compound
+index on `userId` and `tag`. Notes created before authentication was added
+need an owner assigned in MongoDB before they appear in that user's API results.
 
 Example note response:
 
@@ -95,6 +99,7 @@ Example note response:
   "title": "Prepare meeting agenda",
   "content": "Review the roadmap and assign next steps.",
   "tag": "Work",
+  "userId": "507f1f77bcf86cd799439012",
   "createdAt": "2026-11-17T10:00:00.000Z",
   "updatedAt": "2026-11-17T10:00:00.000Z",
   "__v": 0
@@ -102,6 +107,40 @@ Example note response:
 ```
 
 ## Endpoints
+
+### Authentication
+
+| Method | Path | Request | Success response |
+| --- | --- | --- | --- |
+| `POST` | `/auth/register` | JSON with an `email` and a `password` of at least 8 characters. | `201` with the user under `newUser` and session cookies. |
+| `POST` | `/auth/login` | JSON with `email` and `password`. | `200` with the user object and session cookies. |
+| `POST` | `/auth/refresh` | `sessionId` and `refreshToken` cookies. | `200` with `{ "message": "Session refreshed" }` and new session cookies. |
+| `POST` | `/auth/logout` | `sessionId` cookie when a session exists. | `204` with an empty body. Deletes the session and clears its cookies. |
+
+The access token is valid for 15 minutes. The refresh token and session ID
+cookies last one day. User objects omit the password. The API sets the session
+cookies with `HttpOnly`, `Secure`, and `SameSite=None`. Use HTTPS for deployment.
+The local examples use cURL, which accepts `Secure` cookies on
+`http://localhost`.
+
+Register and save the session cookies in a temporary file. If the account
+already exists, use `/auth/login` with the same JSON body.
+
+```sh
+cookie_jar=$(mktemp)
+curl -c "$cookie_jar" -X POST http://localhost:3000/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"notes@example.com","password":"example-password"}'
+```
+
+Refresh the session when the access token expires and save the replacement
+cookies for subsequent requests.
+
+```sh
+curl -b "$cookie_jar" -c "$cookie_jar" -X POST http://localhost:3000/auth/refresh
+```
+
+### Notes
 
 | Method | Path | Description | Success status |
 | --- | --- | --- | --- |
@@ -111,13 +150,13 @@ Example note response:
 | `PATCH` | `/notes/:noteId` | Update a note. | `200` |
 | `DELETE` | `/notes/:noteId` | Delete a note. | `200` |
 
-The following examples use POSIX shell syntax for cURL. In Windows PowerShell,
-you can use `Invoke-RestMethod` as shown after the endpoint examples.
+The cURL examples use POSIX shell syntax and the cookie file created during
+registration or login.
 
 ### Get all notes
 
 ```sh
-curl http://localhost:3000/notes
+curl -b "$cookie_jar" http://localhost:3000/notes
 ```
 
 Query parameters:
@@ -137,7 +176,7 @@ characters in `search` are escaped and treated literally. An omitted or empty
 search does not narrow the results. Unknown query parameters are rejected.
 
 ```sh
-curl 'http://localhost:3000/notes?page=1&perPage=5&tag=Work&search=meeting&sortBy=title&sortOrder=asc'
+curl -b "$cookie_jar" 'http://localhost:3000/notes?page=1&perPage=5&tag=Work&search=meeting&sortBy=title&sortOrder=asc'
 ```
 
 Returns `200 OK` with pagination metadata and the matching notes:
@@ -154,6 +193,7 @@ Returns `200 OK` with pagination metadata and the matching notes:
       "title": "Prepare meeting agenda",
       "content": "Review the roadmap and assign next steps.",
       "tag": "Work",
+      "userId": "507f1f77bcf86cd799439012",
       "createdAt": "2026-11-17T10:00:00.000Z",
       "updatedAt": "2026-11-17T10:00:00.000Z",
       "__v": 0
@@ -170,7 +210,7 @@ Returns `200 OK` with pagination metadata and the matching notes:
 ### Get a note by ID
 
 ```sh
-curl http://localhost:3000/notes/507f1f77bcf86cd799439011
+curl -b "$cookie_jar" http://localhost:3000/notes/507f1f77bcf86cd799439011
 ```
 
 Returns `200 OK` with the matching note. A valid ID with no matching note
@@ -179,7 +219,7 @@ returns `404 Not Found`. An invalid ObjectId returns `400 Bad Request`.
 ### Create a note
 
 ```sh
-curl -X POST http://localhost:3000/notes \
+curl -b "$cookie_jar" -X POST http://localhost:3000/notes \
   -H 'Content-Type: application/json' \
   -d '{"title":"Prepare meeting agenda","content":"Review the roadmap and assign next steps.","tag":"Work"}'
 ```
@@ -201,7 +241,7 @@ Minimal request body:
 ### Update a note
 
 ```sh
-curl -X PATCH http://localhost:3000/notes/507f1f77bcf86cd799439011 \
+curl -b "$cookie_jar" -X PATCH http://localhost:3000/notes/507f1f77bcf86cd799439011 \
   -H 'Content-Type: application/json' \
   -d '{"content":"Add the budget review to the agenda.","tag":"Meeting"}'
 ```
@@ -223,40 +263,56 @@ pass Joi and then be trimmed to an empty string by Mongoose during an update.
 ### Delete a note
 
 ```sh
-curl -X DELETE http://localhost:3000/notes/507f1f77bcf86cd799439011
+curl -b "$cookie_jar" -X DELETE http://localhost:3000/notes/507f1f77bcf86cd799439011
 ```
 
 Returns `200 OK` with the deleted note in the response body. A valid ID with
 no matching note returns `404 Not Found`.
 
+### End the session
+
+Log out and delete the local cookie file when you finish making requests.
+
+```sh
+curl -b "$cookie_jar" -c "$cookie_jar" -X POST http://localhost:3000/auth/logout
+rm -- "$cookie_jar"
+```
+
 ### PowerShell example
 
-Create a note and use its actual ID for subsequent requests:
+Set `$baseUrl` to your HTTPS endpoint so `Invoke-RestMethod` sends `Secure`
+cookies. Use an existing account to sign in, then use the session for each
+request.
 
 ```powershell
-$baseUrl = 'http://localhost:3000'
+$baseUrl = 'https://notes.example.com'
+$credentials = @{ email = 'notes@example.com'; password = 'example-password' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$baseUrl/auth/login" -ContentType 'application/json' -Body $credentials -SessionVariable notesSession
+
 $body = @{
   title = 'Prepare meeting agenda'
   content = 'Review the roadmap and assign next steps.'
   tag = 'Work'
 } | ConvertTo-Json
 
-$note = Invoke-RestMethod -Method Post -Uri "$baseUrl/notes" -ContentType 'application/json' -Body $body
+$note = Invoke-RestMethod -Method Post -Uri "$baseUrl/notes" -ContentType 'application/json' -Body $body -WebSession $notesSession
 
-Invoke-RestMethod -Uri "$baseUrl/notes"
-Invoke-RestMethod -Uri "$baseUrl/notes?tag=Work&search=meeting&sortBy=title&sortOrder=asc&page=1&perPage=5"
-Invoke-RestMethod -Uri "$baseUrl/notes/$($note._id)"
+Invoke-RestMethod -Uri "$baseUrl/notes" -WebSession $notesSession
+Invoke-RestMethod -Uri "$baseUrl/notes?tag=Work&search=meeting&sortBy=title&sortOrder=asc&page=1&perPage=5" -WebSession $notesSession
+Invoke-RestMethod -Uri "$baseUrl/notes/$($note._id)" -WebSession $notesSession
 
 $update = @{ tag = 'Meeting' } | ConvertTo-Json
-Invoke-RestMethod -Method Patch -Uri "$baseUrl/notes/$($note._id)" -ContentType 'application/json' -Body $update
+Invoke-RestMethod -Method Patch -Uri "$baseUrl/notes/$($note._id)" -ContentType 'application/json' -Body $update -WebSession $notesSession
 
-Invoke-RestMethod -Method Delete -Uri "$baseUrl/notes/$($note._id)"
+Invoke-RestMethod -Method Delete -Uri "$baseUrl/notes/$($note._id)" -WebSession $notesSession
+Invoke-RestMethod -Method Post -Uri "$baseUrl/auth/logout" -WebSession $notesSession
 ```
 
 ## Errors
 
 Celebrate validation errors return `400 Bad Request` with details identifying
-the invalid request segment and fields. For example, `GET /notes?page=0` returns:
+the invalid request segment and fields. An authenticated `GET /notes?page=0`
+returns the following body.
 
 ```json
 {
@@ -283,8 +339,9 @@ Other errors use a single-field JSON object:
 
 | Status | When it occurs |
 | --- | --- |
-| `400 Bad Request` | Invalid query parameters, invalid ObjectIds, invalid request bodies, or malformed JSON. |
-| `404 Not Found` | An unknown route (`Route not found`), or a valid note ID with no matching document for `GET`, `PATCH`, or `DELETE` (`Note not found`). |
+| `400 Bad Request` | Invalid query parameters, invalid note IDs, invalid request bodies, malformed JSON, or an email that is already registered. |
+| `401 Unauthorized` | Incorrect sign-in credentials, missing cookies, an unknown session, or an expired token. |
+| `404 Not Found` | An unknown route (`Route not found`), or a note ID that matches no note owned by the signed-in user (`Note not found`). |
 | `500 Internal Server Error` | Database errors, Mongoose validation errors that pass request validation, or other unexpected failures. |
 
 Missing titles on creation, unsupported tags, and `/notes/not-an-id` are
@@ -310,19 +367,28 @@ and message in both environments.
 src/
   constants/
     tags.js                  # Shared allowed tags
+    time.js                  # Session token lifetimes
   controllers/
+    authController.js        # Registration, login, refresh, and logout
     notesController.js       # CRUD, pagination, filtering, search, sorting
   db/
     connectMongoDB.js        # MongoDB connection
   middleware/
+    authenticate.js          # Session validation for note routes
     errorHandler.js          # Central error responses
     logger.js                # HTTP request logging
     notFoundHandler.js       # Unknown-route responses
   models/
     note.js                  # Mongoose note schema
+    session.js               # Session and token expiry schema
+    user.js                  # User schema
   routes/
+    authRoutes.js            # Authentication endpoints
     notesRoutes.js           # API routes with Celebrate validation
+  services/
+    auth.js                  # Session creation and cookie handling
   validations/
+    authValidation.js        # Joi schemas for registration and login
     notesValidation.js       # Joi schemas for queries, bodies, and note IDs
   server.js                  # Middleware, database connection, server startup
 ```
