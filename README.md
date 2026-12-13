@@ -4,7 +4,8 @@ A REST API for creating, reading, updating, and deleting notes. Built with
 Node.js, Express 5, MongoDB, and Mongoose. It uses ES modules, enables CORS,
 and logs HTTP requests with Pino. Request validation uses Celebrate and Joi;
 the notes list supports pagination, tag filtering, text search, and sorting.
-Users sign in with a cookie-based session and can access their own notes.
+Users sign in with a cookie-based session, can access their own notes, reset
+their password by email, and upload an avatar.
 
 ## Getting started
 
@@ -18,7 +19,7 @@ Users sign in with a cookie-based session and can access their own notes.
 ### Installation
 
 ```sh
-git clone --branch 04-auth https://github.com/Augurrey/nodejs-hw.git
+git clone --branch 05-mail-and-img https://github.com/Augurrey/nodejs-hw.git
 cd nodejs-hw
 npm ci
 ```
@@ -39,6 +40,12 @@ when copying the example; do not leave its value empty.
 | `MONGO_URL` | Yes | MongoDB connection string. |
 | `PORT` | No | HTTP port. Defaults to `3000` when the variable is absent; set a numeric value if you include it. |
 | `NODE_ENV` | No | Set to `production` to hide internal error messages in `500` responses. |
+| `JWT_SECRET` | Password reset | Secret used to sign and verify password reset tokens. |
+| `FRONTEND_DOMAIN` | Password reset | Frontend URL, for example `http://localhost:3001`. This origin can send browser requests with session cookies. |
+| `SMTP_HOST`, `SMTP_PORT` | Password reset | Host and port of your SMTP provider. |
+| `SMTP_USER`, `SMTP_PASSWORD` | Password reset | SMTP credentials. |
+| `SMTP_FROM` | Password reset | Verified sender address. |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | Avatar upload | Cloudinary product environment credentials. |
 
 Start the server with automatic restarts during development:
 
@@ -59,7 +66,8 @@ connection ends the process with exit code `1`.
 
 - Local base URL: `http://localhost:3000`.
 - Routes have no `/api` prefix.
-- Send request bodies as JSON with `Content-Type: application/json`.
+- Send request bodies as JSON with `Content-Type: application/json`. The avatar
+  upload accepts `multipart/form-data`.
 - Successful note responses contain a note object or a paginated `notes` array.
 - All `/notes` routes require the `sessionId` and `accessToken` cookies. The
   API scopes note operations to the signed-in user. A note ID outside that
@@ -112,10 +120,12 @@ Example note response:
 
 | Method | Path | Request | Success response |
 | --- | --- | --- | --- |
-| `POST` | `/auth/register` | JSON with an `email` and a `password` of at least 8 characters. | `201` with the user under `newUser` and session cookies. |
+| `POST` | `/auth/register` | JSON with an `email` and a `password` of at least 8 characters. | `201` with the user object and session cookies. |
 | `POST` | `/auth/login` | JSON with `email` and `password`. | `200` with the user object and session cookies. |
 | `POST` | `/auth/refresh` | `sessionId` and `refreshToken` cookies. | `200` with `{ "message": "Session refreshed" }` and new session cookies. |
 | `POST` | `/auth/logout` | `sessionId` cookie when a session exists. | `204` with an empty body. Deletes the session and clears its cookies. |
+| `POST` | `/auth/request-reset-email` | JSON with an `email`. | `200` with `{ "message": "Password reset email sent successfully" }`, including when the address is unknown. |
+| `POST` | `/auth/reset-password` | JSON with the `token` from the email link and the new `password`. | `200` with `{ "message": "Password reset successfully" }`. |
 
 The access token is valid for 15 minutes. The refresh token and session ID
 cookies last one day. User objects omit the password. The API sets the session
@@ -138,6 +148,23 @@ cookies for subsequent requests.
 
 ```sh
 curl -b "$cookie_jar" -c "$cookie_jar" -X POST http://localhost:3000/auth/refresh
+```
+
+### Password reset and avatar
+
+Password reset links point to `/reset-password?token=…` on `FRONTEND_DOMAIN`.
+The token expires after 15 minutes. The reset endpoint returns `401` for an
+invalid or expired token and `404` if the token's user cannot be found.
+A failure to send the email returns `500`.
+
+`PATCH /users/me/avatar` accepts one image in the `avatar` field, up to 2 MB,
+and uses the session cookies to identify the user. It replies with `200` and
+`{ "url": "<Cloudinary URL>" }`. A missing or non-image file returns `400`,
+and an oversized file returns `413`.
+
+```sh
+curl -b "$cookie_jar" -X PATCH http://localhost:3000/users/me/avatar \
+  -F 'avatar=@photo.png;type=image/png'
 ```
 
 ### Notes
@@ -369,14 +396,16 @@ src/
     tags.js                  # Shared allowed tags
     time.js                  # Session token lifetimes
   controllers/
-    authController.js        # Registration, login, refresh, and logout
+    authController.js        # Authentication and password reset
     notesController.js       # CRUD, pagination, filtering, search, sorting
+    userController.js        # Avatar upload
   db/
     connectMongoDB.js        # MongoDB connection
   middleware/
-    authenticate.js          # Session validation for note routes
+    authenticate.js          # Session validation for protected routes
     errorHandler.js          # Central error responses
     logger.js                # HTTP request logging
+    multer.js                # Avatar file validation and memory storage
     notFoundHandler.js       # Unknown-route responses
   models/
     note.js                  # Mongoose note schema
@@ -385,10 +414,16 @@ src/
   routes/
     authRoutes.js            # Authentication endpoints
     notesRoutes.js           # API routes with Celebrate validation
+    userRoutes.js            # User avatar route
   services/
     auth.js                  # Session creation and cookie handling
+  templates/
+    reset-password-email.html
+  utils/
+    saveFileToCloudinary.js  # Cloudinary upload stream
+    sendMail.js              # SMTP email transport
   validations/
-    authValidation.js        # Joi schemas for registration and login
+    authValidation.js        # Joi schemas for authentication and password reset
     notesValidation.js       # Joi schemas for queries, bodies, and note IDs
   server.js                  # Middleware, database connection, server startup
 ```

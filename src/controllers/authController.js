@@ -1,5 +1,10 @@
+import { readFile } from 'node:fs/promises';
 import bcrypt from 'bcrypt';
 import createHttpError from 'http-errors';
+import Handlebars from 'handlebars';
+import jwt from 'jsonwebtoken';
+import { isObjectIdOrHexString } from 'mongoose';
+import { FIFTEEN_MINUTES } from '../constants/time.js';
 import { User } from '../models/user.js';
 import {
   clearSessionCookies,
@@ -7,6 +12,15 @@ import {
   setSessionCookies,
 } from '../services/auth.js';
 import { Session } from '../models/session.js';
+import { sendEmail } from '../utils/sendMail.js';
+
+const resetEmailTemplate = Handlebars.compile(
+  await readFile(
+    new URL('../templates/reset-password-email.html', import.meta.url),
+    'utf8',
+  ),
+);
+const resetEmailResponse = { message: 'Password reset email sent successfully' };
 
 export const registerUser = async (req, res) => {
   const { email, password } = req.body;
@@ -96,4 +110,76 @@ export const refreshUserSession = async (req, res) => {
   res.status(200).json({
     message: 'Session refreshed',
   });
+};
+
+export const requestResetEmail = async (req, res) => {
+  const { email } = req.body;
+
+  const user = await User.findOne({ email });
+  if (!user) {
+    return res.status(200).json(resetEmailResponse);
+  }
+
+  const token = jwt.sign(
+    { sub: user.id, email: user.email },
+    process.env.JWT_SECRET,
+    { algorithm: 'HS256', expiresIn: FIFTEEN_MINUTES / 1000 },
+  );
+  const resetUrl = new URL('/reset-password', process.env.FRONTEND_DOMAIN);
+  resetUrl.searchParams.set('token', token);
+
+  try {
+    await sendEmail({
+      from: process.env.SMTP_FROM,
+      to: user.email,
+      subject: 'Reset your Notes API password',
+      html: resetEmailTemplate({
+        username: user.username || user.email,
+        resetUrl: resetUrl.href,
+      }),
+    });
+  } catch (error) {
+    throw createHttpError(
+      500,
+      'Failed to send the email, please try again later.',
+      { cause: error },
+    );
+  }
+
+  res.status(200).json(resetEmailResponse);
+};
+
+export const resetPassword = async (req, res) => {
+  const { token, password } = req.body;
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET is required for password reset');
+  }
+
+  let payload;
+  try {
+    payload = jwt.verify(token, secret, { algorithms: ['HS256'] });
+  } catch {
+    throw createHttpError(401, 'Invalid or expired token');
+  }
+
+  const { sub, email, exp } = payload ?? {};
+  if (
+    !isObjectIdOrHexString(sub) ||
+    typeof email !== 'string' ||
+    !email ||
+    typeof exp !== 'number'
+  ) {
+    throw createHttpError(401, 'Invalid or expired token');
+  }
+
+  const user = await User.findOne({ _id: sub, email });
+  if (!user) {
+    throw createHttpError(404, 'User not found');
+  }
+
+  user.password = await bcrypt.hash(password, 10);
+  await user.save();
+
+  res.status(200).json({ message: 'Password reset successfully' });
 };
