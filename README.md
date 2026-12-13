@@ -125,7 +125,7 @@ Example note response:
 | `POST` | `/auth/refresh` | `sessionId` and `refreshToken` cookies. | `200` with `{ "message": "Session refreshed" }` and new session cookies. |
 | `POST` | `/auth/logout` | `sessionId` cookie when a session exists. | `204` with an empty body. Deletes the session and clears its cookies. |
 | `POST` | `/auth/request-reset-email` | JSON with an `email`. | `200` with `{ "message": "Password reset email sent successfully" }`, including when the address is unknown. |
-| `POST` | `/auth/reset-password` | JSON with the `token` from the email link and the new `password`. | `200` with `{ "message": "Password reset successfully" }`. |
+| `POST` | `/auth/reset-password` | JSON with the `token` from the email link and a new `password` of at least 8 characters. | `200` with `{ "message": "Password reset successfully" }`. |
 
 The access token is valid for 15 minutes. The refresh token and session ID
 cookies last one day. User objects omit the password. The API sets the session

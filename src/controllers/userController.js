@@ -12,10 +12,14 @@ export const updateUserAvatar = async (req, res) => {
     req.file.buffer,
     userId,
   );
-  const { matchedCount } = await User.updateOne({ _id: userId }, { avatar });
-  if (!matchedCount) {
+  const user = await User.findByIdAndUpdate(
+    userId,
+    { avatar },
+    { returnDocument: 'after' },
+  );
+  if (!user) {
     throw createHttpError(404, 'User not found');
   }
 
-  res.status(200).json({ url: avatar });
+  res.status(200).json({ url: user.avatar });
 };
