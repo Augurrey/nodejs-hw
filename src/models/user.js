@@ -12,9 +12,14 @@ const userSchema = new Schema(
       trim: true,
       unique: true,
     },
+    avatar: {
+      type: String,
+      default: 'https://ac.goit.global/fullstack/react/default-avatar.jpg',
+    },
     password: {
       type: String,
       trim: true,
+      required: true,
     },
   },
   {
